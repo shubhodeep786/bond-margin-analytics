@@ -1,0 +1,4 @@
+# Invented example: benchmark duration buckets in years, and how far a curve may be extended.
+buckets: [0.5, 1, 2, 3, 5, 7, 10, 20, 30]
+max_extrapolation_years: 5
+outlier_threshold: 6.0
