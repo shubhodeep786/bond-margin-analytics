@@ -7,7 +7,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from bond_margin import pipeline, synthetic
+from bond_margin import in_database, pipeline, synthetic
 from bond_margin.approval.maker_checker import NotAllowed
 from bond_margin.extract.filters import Filters, extract
 from bond_margin.migrate import migrate
@@ -82,3 +82,31 @@ def test_extract_compute_and_save(conn):
     pipeline.save(conn, report)
     rows = conn.execute("SELECT txn_id, spread FROM results WHERE id > 1").fetchall()
     assert rows == [(1, pytest.approx(1.9))]
+
+
+def test_the_procedure_matches_the_python_calculation(conn):
+    curve = {1: 4.0, 3: 5.0, 5: 5.5}
+    durations = [None, -2, -1.5, 0, 0.5, 1, 1.7, 2, 3, 4.33, 5, 7, 10, 10.01, 40]  # nodes, limits, gaps
+    for number, duration in enumerate(durations, 100):
+        conn.execute(
+            "INSERT INTO transactions VALUES (%s, '2026-02-01', 'P', 'purchase', 'O', %s, 6.125)", (number, duration)
+        )
+    conn.execute("INSERT INTO transactions VALUES (200, '2026-02-01', 'P', 'purchase', 'O', 2, NULL)")
+    filters = Filters(date(2026, 2, 1), date(2026, 2, 1), "P", "purchase", "O")
+    settings = pipeline.Settings(tuple(curve), max_extrapolation_years=5, outlier_threshold=6)
+    expected = pipeline.run(extract(conn, filters), curve, settings).results
+    in_database.set_curve(conn, curve)
+
+    saved = in_database.calculate(conn, filters, 5)
+
+    rows = conn.execute("SELECT txn_id, spread, curve_source FROM results WHERE txn_id >= 100 ORDER BY 1").fetchall()
+    assert saved == len(expected) == len(rows)
+    for row, want in zip(rows, expected.itertuples(index=False), strict=True):
+        assert (row[0], row[2]) == (want.id, want.curve_source)
+        assert row[1] == pytest.approx(want.spread, abs=1e-12)
+
+
+@pytest.mark.parametrize("entity", ["", None])
+def test_the_procedure_requires_every_filter(conn, entity):
+    with pytest.raises(psycopg.errors.RaiseException, match="filter is required"):
+        conn.execute("CALL calculate_spreads('2026-01-01', '2026-01-31', %s, 'purchase', 'O', 5)", (entity,))

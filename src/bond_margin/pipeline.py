@@ -65,5 +65,7 @@ def run(frame: pd.DataFrame, curve: dict, settings: Settings) -> Report:
 def save(conn: Connection, report: Report) -> None:
     """Store computed spreads. The table is append-only, so a later run adds rows."""
     rows = [(int(i), float(s), str(c)) for i, s, c in report.results.itertuples(index=False)]
-    with conn.transaction(), conn.cursor() as cursor:
-        cursor.executemany("INSERT INTO results (txn_id, spread, curve_source) VALUES (%s, %s, %s)", rows)
+    copy_rows = "COPY results (txn_id, spread, curve_source) FROM STDIN"
+    with conn.transaction(), conn.cursor() as cursor, cursor.copy(copy_rows) as copy:
+        for row in rows:
+            copy.write_row(row)
